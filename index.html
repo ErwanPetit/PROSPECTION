@@ -1,0 +1,186 @@
+ 
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prospection IAD</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+body{margin:0;font-family:Arial,sans-serif;background:#f4f6fa;color:#173451}
+header{background:#173451;color:white;padding:18px;text-align:center}
+h2{margin:8px 0}
+#map{height:50vh;min-height:280px;background:#ddd}
+section{padding:15px}
+button,input,textarea,select{font:inherit;border-radius:8px;padding:12px;border:1px solid #ccc;box-sizing:border-box}
+button{background:#1769aa;color:white;border:0;cursor:pointer}
+input,textarea,select{width:100%;margin:6px 0}
+article{background:white;border-radius:10px;padding:12px;margin:10px 0;white-space:pre-wrap}
+small{color:#64748b}
+.legend{display:flex;gap:12px;font-size:12px;padding:10px;justify-content:center}
+</style>
+</head>
+<body>
+<header>
+<h2>PROSPECTION IAD</h2>
+Erwan & Laurent
+</header>
+<section>
+<select id="city">
+<option>Lambres-lez-Douai</option>
+<option>Courchelettes</option>
+<option>Férin</option>
+</select>
+<button onclick="loadStreets()">Charger les rues</button>
+<p id="status">Chargement...</p>
+</section>
+<div id="map"></div>
+<div class="legend">
+<span>⚪ À faire</span>
+<span>🟠 En cours</span>
+<span>🟢 Terminée</span>
+</div>
+<section>
+<h2 id="streetTitle">Sélectionnez une rue</h2>
+<div id="form" hidden>
+<select id="progress">
+<option value="todo">Rue à faire</option>
+<option value="doing">Rue en cours</option>
+<option value="done">Rue terminée</option>
+</select>
+<input id="number" placeholder="Numéro de maison">
+<select id="agent">
+<option>Erwan</option>
+<option>Laurent</option>
+</select>
+<textarea id="note" rows="4" placeholder="Dictez votre commentaire avec le micro du clavier"></textarea>
+<button onclick="saveVisit()">Enregistrer le passage</button>
+<h3>Historique de la rue</h3>
+<div id="history"></div>
+</div>
+<small>Version de test : données locales uniquement. Ne saisissez pas de données personnelles réelles.</small>
+</section>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const el=id=>document.getElementById(id);
+const map=L.map('map').setView([50.35,3.06],13);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
+attribution:'© OpenStreetMap contributors',
+maxZoom:19
+}).addTo(map);
+const group=L.featureGroup().addTo(map);
+const colors={todo:'#94a3b8',doing:'#f59e0b',done:'#16a34a'};
+let selected=null;
+let db=JSON.parse(localStorage.getItem('prospection')||'{}');
+let requestId=0;
+function persist(){
+localStorage.setItem('prospection',JSON.stringify(db));
+}
+function paint(){
+group.eachLayer(layer=>{
+layer.setStyle({
+color:colors[db[layer.streetKey]?.status||'todo'],
+weight:layer.streetKey===selected?9:6
+});
+});
+}
+function openStreet(name,city){
+selected=city+'|'+name;
+db[selected]??={status:'todo',visits:[]};
+el('streetTitle').textContent=name+' — '+city;
+el('form').hidden=false;
+el('progress').value=db[selected].status;
+el('number').value='';
+el('note').value='';
+render();
+paint();
+el('streetTitle').scrollIntoView({behavior:'smooth'});
+}
+function render(){
+el('history').replaceChildren();
+for(const visit of [...db[selected].visits].reverse()){
+const card=document.createElement('article');
+card.textContent='N° '+visit.number+' — '+visit.agent+'\n'+visit.date+'\n\n'+visit.note;
+el('history').appendChild(card);
+}
+if(!db[selected].visits.length)
+el('history').textContent='Aucun passage enregistré.';
+}
+function saveVisit(){
+if(!selected)return;
+const number=el('number').value.trim();
+const note=el('note').value.trim();
+if(!number||!note){
+alert('Indiquez un numéro et un commentaire.');
+return;
+}
+db[selected].visits.push({
+number,note,
+agent:el('agent').value,
+date:new Date().toLocaleString('fr-FR')
+});
+if(db[selected].status==='todo')
+db[selected].status='doing';
+el('progress').value=db[selected].status;
+persist();
+render();
+paint();
+el('number').value='';
+el('note').value='';
+}
+el('progress').onchange=()=>{
+if(!selected)return;
+db[selected].status=el('progress').value;
+persist();
+paint();
+};
+async function loadStreets(){
+const id=++requestId;
+const city=el('city').value;
+selected=null;
+group.clearLayers();
+el('form').hidden=true;
+el('streetTitle').textContent='Sélectionnez une rue';
+el('status').textContent='Chargement des rues de '+city+'…';
+const query='[out:json][timeout:60];area["boundary"="administrative"]["admin_level"="8"]["name"="'+city+'"]->.a;way(area.a)["highway"]["name"];out tags geom;';
+const servers=[
+'https://overpass-api.de/api/interpreter',
+'https://overpass.kumi.systems/api/interpreter'
+];
+for(const server of servers){
+try{
+const response=await fetch(server+'?data='+encodeURIComponent(query));
+if(!response.ok)throw Error('Serveur indisponible');
+const data=await response.json();
+if(id!==requestId)return;
+if(!data.elements?.length)throw Error('Aucune rue');
+const names=new Set();
+for(const way of data.elements){
+if(!way.geometry||!way.tags?.name)continue;
+const name=way.tags.name;
+names.add(name);
+const line=L.polyline(
+way.geometry.map(p=>[p.lat,p.lon]),
+{weight:6,color:colors.todo}
+).addTo(group);
+line.streetKey=city+'|'+name;
+line.bindTooltip(name);
+line.on('click',()=>openStreet(name,city));
+}
+if(!group.getLayers().length)throw Error('Carte vide');
+map.fitBounds(group.getBounds(),{padding:[15,15]});
+paint();
+el('status').textContent=names.size+' rues nommées chargées.';
+return;
+}catch(error){
+if(id!==requestId)return;
+group.clearLayers();
+}
+}
+el('status').textContent='Chargement impossible. Appuyez sur Charger les rues pour réessayer.';
+}
+el('city').onchange=loadStreets;
+loadStreets();
+</script>
+</body>
+</html>
